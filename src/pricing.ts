@@ -290,6 +290,23 @@ export class SessionBudgetGuard {
     }
   }
 
+  /**
+   * Synchronously reserves budget BEFORE an async API call to eliminate
+   * concurrent tool-call overspend races. Call the returned one-shot callback
+   * to release the reservation if the request fails or charges 0 credits.
+   */
+  reserve(quotedCredits: number, toolMaxCredits?: number): () => void {
+    this.assertWithinBudget(quotedCredits, toolMaxCredits)
+    const reserved = Number.isFinite(quotedCredits) && quotedCredits > 0 ? quotedCredits : 0
+    this.spent += reserved
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.spent = Math.max(0, this.spent - reserved)
+    }
+  }
+
   recordSpend(credits: number): void {
     if (Number.isFinite(credits) && credits > 0) {
       this.spent += credits

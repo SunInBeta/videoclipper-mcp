@@ -1,8 +1,12 @@
-import { existsSync, mkdirSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { EXPORT_FORMATS, type ExportFormat } from './pricing.js'
 
 const SAFE_CLIP_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+
+export const MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024 // 2 GB
 
 export interface SafeOutputPathOptions {
   readonly requestedPath?: string
@@ -26,26 +30,58 @@ function isInsideDirectory(candidatePath: string, directoryPath: string): boolea
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
 }
 
-function resolveRealAncestor(targetPath: string): { readonly realAncestor: string; readonly remainder: readonly string[] } {
-  let current = path.resolve(targetPath)
-  const remainder: string[] = []
-  for (;;) {
-    if (existsSync(current)) {
-      return { realAncestor: realpathSync(current), remainder }
+function validateRelativeSegments(relPath: string): void {
+  const segments = relPath.split(/[\\/]+/).filter(Boolean)
+  if (segments.length === 0) {
+    throw new Error('Output path must include a filename.')
+  }
+  for (const segment of segments) {
+    if (segment === '.' || segment === '..') {
+      throw new Error('Output path escapes the allowed sandbox directory.')
     }
-    const parent = path.dirname(current)
-    if (parent === current) {
-      return { realAncestor: current, remainder }
+    if (CONTROL_CHARS.test(segment) || segment.includes(':')) {
+      throw new Error('Output path contains forbidden characters (control chars or colon/ADS).')
     }
-    remainder.unshift(path.basename(current))
-    current = parent
+    if (/[. ]$/.test(segment)) {
+      throw new Error('Output path segment must not end with a dot or space.')
+    }
+    if (WINDOWS_RESERVED_NAME.test(segment)) {
+      throw new Error(`Output path uses a reserved Windows device name: ${segment}`)
+    }
+  }
+}
+
+function assertNoSymlinkComponents(sandboxDir: string, candidatePath: string): void {
+  const rel = path.relative(sandboxDir, candidatePath)
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('Output path escapes the allowed sandbox directory.')
+  }
+  const parts = rel.split(path.sep).filter(Boolean)
+  let current = sandboxDir
+  for (const part of parts) {
+    current = path.join(current, part)
+    let stat
+    try {
+      stat = lstatSync(current)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code === 'ENOENT') {
+        // Non-existent suffix is safe because no parent component was a symlink.
+        return
+      }
+      throw error
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error('Output path must not traverse or target symbolic links.')
+    }
   }
 }
 
 /**
  * Resolves a local download destination strictly inside the sandbox directory,
- * blocking path traversal (`../../`), absolute escapes, symlink escapes,
- * mismatched file extensions, and unintended file overwrites.
+ * blocking path traversal (`../../`), absolute escapes, symlink & dangling-symlink
+ * escapes, Windows NTFS ADS/reserved device names, mismatched file extensions,
+ * and unintended file overwrites.
  */
 export function resolveSafeOutputPath(options: SafeOutputPathOptions): SafeOutputPathResult {
   const normalizedFormat = options.format.trim().toLowerCase()
@@ -71,29 +107,39 @@ export function resolveSafeOutputPath(options: SafeOutputPathOptions): SafeOutpu
   const requested = options.requestedPath?.trim()
   const rawCandidate = requested ? requested : defaultFilename
 
-  if (rawCandidate.includes('\0')) {
-    throw new Error('Output path must not contain null bytes.')
+  if (CONTROL_CHARS.test(rawCandidate)) {
+    throw new Error('Output path must not contain control characters or null bytes.')
   }
 
   const candidatePath = path.isAbsolute(rawCandidate)
     ? path.resolve(rawCandidate)
     : path.resolve(sandboxDir, rawCandidate)
 
+  if (!isInsideDirectory(candidatePath, sandboxDir)) {
+    throw new Error('Output path escapes the allowed sandbox directory.')
+  }
+
+  const relativeToSandbox = path.relative(sandboxDir, candidatePath)
+  validateRelativeSegments(relativeToSandbox)
+
   const actualExt = path.extname(candidatePath).toLowerCase()
   if (actualExt !== expectedExt) {
     throw new Error(`Output file extension must match clip format (${expectedExt}), received "${actualExt || 'none'}".`)
   }
 
-  const { realAncestor, remainder } = resolveRealAncestor(candidatePath)
-  const resolvedPath = remainder.length > 0 ? path.join(realAncestor, ...remainder) : realAncestor
+  // Check every existing component with lstat (catches dangling symlinks too!).
+  assertNoSymlinkComponents(sandboxDir, candidatePath)
 
-  if (!isInsideDirectory(resolvedPath, sandboxDir)) {
-    throw new Error('Output path escapes the allowed sandbox directory.')
+  // Check overwrite using lstat-safe semantics.
+  if (options.overwrite !== true) {
+    try {
+      lstatSync(candidatePath)
+      throw new Error('Output file already exists. Pass overwrite: true or choose a new filename.')
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'ENOENT') throw error
+    }
   }
 
-  if (options.overwrite !== true && existsSync(resolvedPath)) {
-    throw new Error('Output file already exists. Pass overwrite: true or choose a new filename.')
-  }
-
-  return { sandboxDir, resolvedPath }
+  return { sandboxDir, resolvedPath: candidatePath }
 }

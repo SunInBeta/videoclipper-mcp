@@ -103,7 +103,7 @@ test('resolveSafeOutputPath blocks traversal, absolute escapes, symlink escapes,
     symlinkSync(outside, linkPath, 'dir')
     assert.throws(
       () => resolveSafeOutputPath({ clipId, format: 'mp4', requestedPath: 'escape-link/pwn.mp4', sandboxRoot: root }),
-      /escapes/,
+      /symbolic links|escapes/,
     )
   } catch {
     // Symlink creation may require elevated privileges on some Windows setups.
@@ -182,4 +182,65 @@ test('static security audit: no child_process, eval, new Function, upstream name
   }
   const toolsContent = readFileSync(new URL('tools.ts', srcDir), 'utf8')
   assert.doesNotMatch(toolsContent, /server\.tool\(\s*['"][^'"]*share/i, 'tools.ts must not expose any share tool')
+})
+
+test('security regressions: dangling symlink, Windows ADS/reserved names, redirect error, content-type check, size cap, and budget reservation', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'vc-mcp-sec-'))
+  const outside = mkdtempSync(path.join(os.tmpdir(), 'vc-mcp-sec-out-'))
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  })
+  const clipId = '11111111-2222-3333-4444-555555555555'
+
+  // Windows ADS, trailing dot, reserved names
+  assert.throws(() => resolveSafeOutputPath({ clipId, format: 'mp4', requestedPath: 'evil.exe:clip.mp4', sandboxRoot: root }), /forbidden characters/)
+  assert.throws(() => resolveSafeOutputPath({ clipId, format: 'mp4', requestedPath: 'CON.mp4', sandboxRoot: root }), /reserved Windows device name/)
+  assert.throws(() => resolveSafeOutputPath({ clipId, format: 'mp4', requestedPath: 'NUL.mp4', sandboxRoot: root }), /reserved Windows device name/)
+  assert.throws(() => resolveSafeOutputPath({ clipId, format: 'mp4', requestedPath: 'bad./clip.mp4', sandboxRoot: root }), /dot or space/)
+
+  // Dangling symlink rejected even with overwrite: true
+  try {
+    const danglingTarget = path.join(outside, 'does-not-exist-yet.mp4')
+    const danglingLink = path.join(root, 'dangling.mp4')
+    symlinkSync(danglingTarget, danglingLink, 'file')
+    assert.throws(
+      () => resolveSafeOutputPath({ clipId, format: 'mp4', requestedPath: 'dangling.mp4', sandboxRoot: root, overwrite: true }),
+      /symbolic links/,
+    )
+  } catch {
+    // Symlink creation may require elevated privileges on some Windows setups.
+  }
+
+  // Budget guard reserve() blocks concurrent overspend and rolls back on release()
+  const guard = new SessionBudgetGuard({ maxPerClip: 10, maxPerSession: 12 })
+  const releaseA = guard.reserve(8)
+  assert.equal(guard.spentCredits, 8)
+  assert.throws(() => guard.reserve(5), /VIDEOCLIPPER_SESSION_MAX_CREDITS/)
+  releaseA()
+  assert.equal(guard.spentCredits, 0)
+  // Idempotent double-release must not go negative
+  releaseA()
+  assert.equal(guard.spentCredits, 0)
+
+  // VideoClipperClient sets redirect: 'error', rejects text/html download, and enforces maxDownloadBytes
+  let seenRedirectMode = null
+  const client = new VideoClipperClient({
+    apiKey: 'vc_live_testkey_0123456789abcdefghij',
+    baseUrl: 'https://videoclipper.co',
+    fetchImpl: async (_url, init) => {
+      seenRedirectMode = init?.redirect ?? null
+      return new Response('<html>oops</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })
+    },
+  })
+  const safePath = resolveSafeOutputPath({ clipId, format: 'mp4', sandboxRoot: root }).resolvedPath
+  await assert.rejects(
+    () => client.downloadClipToFile(clipId, safePath, 100, false),
+    /Unexpected download Content-Type/,
+  )
+  assert.equal(seenRedirectMode, 'error')
+  await assert.rejects(
+    () => client.downloadClipToFile(clipId, safePath, 500, false, 100),
+    /exceeds maximum allowed download limit/,
+  )
 })

@@ -1,10 +1,11 @@
-import { createWriteStream } from 'node:fs'
-import { mkdir, unlink } from 'node:fs/promises'
+import { constants, createWriteStream } from 'node:fs'
+import { lstat, mkdir, open, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import type { AspectRatio, ClipTemplateSpec, ExportFormat, VideoQuality } from './pricing.js'
+import { MAX_DOWNLOAD_BYTES } from './sandbox.js'
 
 const DEFAULT_API_BASE_URL = 'https://videoclipper.co'
 const DEFAULT_POLL_TIMEOUT_MS = 10 * 60 * 1000
@@ -123,6 +124,7 @@ export class VideoClipperClient {
     const response = await this.fetchImpl(new URL(apiPath, this.baseUrl), {
       method: options.method ?? 'GET',
       headers,
+      redirect: 'error',
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
       signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS),
     })
@@ -205,6 +207,7 @@ export class VideoClipperClient {
     const response = await this.fetchImpl(new URL(`/api/v1/tasks/${encodeURIComponent(taskId)}/render`, this.baseUrl), {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}` },
+      redirect: 'error',
       signal: AbortSignal.timeout(DEFAULT_POLL_TIMEOUT_MS),
     })
     if (!response.ok || !response.body) {
@@ -266,12 +269,17 @@ export class VideoClipperClient {
     targetPath: string,
     expectedBytes: number,
     overwrite: boolean,
+    maxDownloadBytes: number = MAX_DOWNLOAD_BYTES,
   ): Promise<{ readonly bytesWritten: number }> {
     const apiKey = this.requireApiKey()
+    if (expectedBytes > maxDownloadBytes) {
+      throw new Error(`Clip size (${expectedBytes} bytes) exceeds maximum allowed download limit (${maxDownloadBytes} bytes).`)
+    }
     await mkdir(path.dirname(targetPath), { recursive: true })
     const response = await this.fetchImpl(new URL(`/api/v1/clips/${encodeURIComponent(clipId)}/download`, this.baseUrl), {
       method: 'GET',
       headers: { Authorization: `Bearer ${apiKey}` },
+      redirect: 'error',
       signal: AbortSignal.timeout(5 * 60_000),
     })
     if (!response.ok || !response.body) {
@@ -280,11 +288,37 @@ export class VideoClipperClient {
       throw new VideoClipperApiError(response.status, errorObj)
     }
 
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase().trim()
+    if (contentType && !/^(?:video|audio)\//.test(contentType) && !contentType.startsWith('application/octet-stream')) {
+      await response.body.cancel().catch(() => {})
+      throw new Error(`Unexpected download Content-Type: "${contentType}". Expected media stream.`)
+    }
+
+    try {
+      const existing = await lstat(targetPath)
+      if (existing.isSymbolicLink()) {
+        await response.body.cancel().catch(() => {})
+        throw new Error('Refusing to write to a symbolic link target.')
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'ENOENT') {
+        await response.body.cancel().catch(() => {})
+        throw error
+      }
+    }
+
+    const noFollowFlag = constants.O_NOFOLLOW ?? 0
+    const openFlags = constants.O_WRONLY | constants.O_CREAT | (overwrite ? constants.O_TRUNC : constants.O_EXCL) | noFollowFlag
+    const fileHandle = await open(targetPath, openFlags, 0o600)
     let bytesWritten = 0
-    const writeStream = createWriteStream(targetPath, { flags: overwrite ? 'w' : 'wx' })
+    const writeStream = createWriteStream('', { fd: fileHandle.fd, autoClose: true })
     const nodeStream = Readable.fromWeb(response.body as unknown as NodeReadableStream)
     nodeStream.on('data', (chunk: Buffer) => {
       bytesWritten += chunk.byteLength
+      if (bytesWritten > maxDownloadBytes) {
+        nodeStream.destroy(new Error(`Download exceeded maximum allowed limit (${maxDownloadBytes} bytes).`))
+      }
     })
 
     try {
