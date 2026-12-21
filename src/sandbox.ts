@@ -4,7 +4,9 @@ import { EXPORT_FORMATS, type ExportFormat } from './pricing.js'
 
 const SAFE_CLIP_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/
+const INVISIBLE_OR_BIDI_CHARS = /[\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]|[\u{E0000}-\u{E007F}]/u
+const WINDOWS_DRIVE_RELATIVE = /^[A-Za-z]:(?![\\/])/
 
 export const MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024 // 2 GB
 
@@ -39,8 +41,8 @@ function validateRelativeSegments(relPath: string): void {
     if (segment === '.' || segment === '..') {
       throw new Error('Output path escapes the allowed sandbox directory.')
     }
-    if (CONTROL_CHARS.test(segment) || segment.includes(':')) {
-      throw new Error('Output path contains forbidden characters (control chars or colon/ADS).')
+    if (CONTROL_CHARS.test(segment) || INVISIBLE_OR_BIDI_CHARS.test(segment) || segment.includes(':')) {
+      throw new Error('Output path contains forbidden characters (control/BiDi/invisible chars or colon/ADS).')
     }
     if (/[. ]$/.test(segment)) {
       throw new Error('Output path segment must not end with a dot or space.')
@@ -107,8 +109,11 @@ export function resolveSafeOutputPath(options: SafeOutputPathOptions): SafeOutpu
   const requested = options.requestedPath?.trim()
   const rawCandidate = requested ? requested : defaultFilename
 
-  if (CONTROL_CHARS.test(rawCandidate)) {
-    throw new Error('Output path must not contain control characters or null bytes.')
+  if (CONTROL_CHARS.test(rawCandidate) || INVISIBLE_OR_BIDI_CHARS.test(rawCandidate)) {
+    throw new Error('Output path must not contain control, invisible, or BiDi override characters.')
+  }
+  if (WINDOWS_DRIVE_RELATIVE.test(rawCandidate)) {
+    throw new Error('Output path must not use Windows drive-relative syntax.')
   }
 
   const candidatePath = path.isAbsolute(rawCandidate)

@@ -7,8 +7,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 
-import { VideoClipperClient } from '../dist/client.js'
+import { resolveApiBaseUrl, sanitizeUntrustedText, VideoClipperClient } from '../dist/client.js'
 import { SessionBudgetGuard } from '../dist/pricing.js'
+import { resolveSafeOutputPath } from '../dist/sandbox.js'
 import { registerVideoClipperTools } from '../dist/tools.js'
 
 async function connectPair(t, options) {
@@ -246,4 +247,143 @@ test('MCP protocol integration: download_clip sandbox defenses and delete-after-
   assert.equal(Boolean(ok.isError), false)
   assert.equal(deleted, true)
   assert.deepEqual(new Uint8Array(readFileSync(path.join(sandboxDir, 'good.mp4'))), mediaBytes)
+})
+
+test('MCP sandbox extended path fuzzing: UNC, drive-relative, mixed slashes, reserved names, nested symlinks', t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'vc-mcp-fuzz-'))
+  const outside = mkdtempSync(path.join(os.tmpdir(), 'vc-mcp-fuzz-out-'))
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  })
+  const clipId = '11111111-2222-3333-4444-555555555555'
+  const badPaths = [
+    '\\\\server\\share\\a.mp4',
+    '//server/share/a.mp4',
+    'C:a.mp4',
+    'D:sub/a.mp4',
+    'sub\\..\\..\\out.mp4',
+    'dir /a.mp4',
+    '.',
+    './',
+    'COM1.mp4',
+    'LPT9.mp4',
+    'PRN.mp4',
+    'AUX.mp4',
+    'invoice_\u202e4pm.exe.mp4',
+  ]
+  for (const bad of badPaths) {
+    assert.throws(() => resolveSafeOutputPath({ clipId, format: 'mp4', requestedPath: bad, sandboxRoot: root }), `Must reject ${bad}`)
+  }
+
+  // Uppercase extension allowed safely inside sandbox
+  const upper = resolveSafeOutputPath({ clipId, format: 'mp4', requestedPath: 'CLIP.MP4', sandboxRoot: root })
+  assert.equal(path.basename(upper.resolvedPath), 'CLIP.MP4')
+
+  try {
+    symlinkSync(outside, path.join(root, 'nested-link'), 'dir')
+    assert.throws(
+      () => resolveSafeOutputPath({ clipId, format: 'mp4', requestedPath: 'nested-link/deep/a.mp4', sandboxRoot: root }),
+      /symbolic links|escapes/,
+    )
+  } catch {
+    // Symlink creation may require elevated privileges on some Windows setups.
+  }
+})
+
+test('VideoClipperClient resolveApiBaseUrl SSRF checks and mid-stream download size cap cleanup', async t => {
+  const badOrigins = [
+    'http://127.0.0.1.evil.com',
+    'http://localhost.evil.com',
+    'http://169.254.169.254',
+    'ftp://videoclipper.co',
+    'javascript:alert(1)',
+  ]
+  for (const bad of badOrigins) {
+    assert.throws(() => resolveApiBaseUrl(bad), `Must reject base URL ${bad}`)
+  }
+  assert.equal(resolveApiBaseUrl('https://user:pass@videoclipper.co/extra/path'), 'https://videoclipper.co')
+
+  const sandboxDir = mkdtempSync(path.join(os.tmpdir(), 'vc-mcp-stream-'))
+  t.after(() => rmSync(sandboxDir, { recursive: true, force: true }))
+  const clipId = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff'
+  const target = resolveSafeOutputPath({ clipId, format: 'mp4', sandboxRoot: sandboxDir }).resolvedPath
+
+  const oversizedClient = new VideoClipperClient({
+    apiKey: 'vc_live_testkey_0123456789abcdefghij',
+    baseUrl: 'https://videoclipper.co',
+    fetchImpl: async () => new Response(new Uint8Array(512), { status: 200, headers: { 'Content-Type': 'video/mp4' } }),
+  })
+  await assert.rejects(
+    () => oversizedClient.downloadClipToFile(clipId, target, 64, false, 128),
+    /exceeded maximum allowed limit/,
+  )
+  assert.equal(existsSync(target), false, 'Oversized partial download must be cleaned up')
+
+  for (const invalidExpected of [0, -1, Number.NaN]) {
+    await assert.rejects(
+      () => oversizedClient.downloadClipToFile(clipId, target, invalidExpected, false, 128),
+      /Invalid expected clip byte size/,
+    )
+  }
+  assert.equal(existsSync(target), false)
+
+  const sanitized = sanitizeUntrustedText('Hello\u{E0049}\u202e\u200b\u0000World')
+  assert.equal(sanitized, 'Hello World')
+
+  const redirectClient = new VideoClipperClient({
+    apiKey: 'vc_live_testkey_0123456789abcdefghij',
+    baseUrl: 'https://videoclipper.co',
+    fetchImpl: async (_url, init) => {
+      assert.equal(init?.redirect, 'error')
+      throw new TypeError('fetch failed: unexpected redirect')
+    },
+  })
+  await assert.rejects(() => redirectClient.downloadClipToFile(clipId, target, 10, false), /redirect/)
+  assert.equal(existsSync(target), false)
+})
+
+test('MCP protocol integration: boundary validation and secret redaction on upstream errors', async t => {
+  const secret = 'vc_live_UPSTREAM_LEAK_0123456789abcdef'
+  const mockClient = new VideoClipperClient({
+    apiKey: secret,
+    baseUrl: 'https://videoclipper.co',
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/api/v1/clips/11111111-2222-3333-4444-555555555555')) {
+        return Response.json({ id: '11111111-2222-3333-4444-555555555555', status: 'expired', actual: { bytes: 10, mime_type: 'video/mp4' } })
+      }
+      if (String(url).endsWith('/api/v1/clips/22222222-2222-3333-4444-555555555555')) {
+        return Response.json({ id: '22222222-2222-3333-4444-555555555555', status: 'revoked', actual: { bytes: 10, mime_type: 'video/mp4' } })
+      }
+      return Response.json({ error: { code: 'API_KEY_INVALID', message: `Rejected key ${secret}` } }, { status: 401 })
+    },
+  })
+  const { client } = await connectPair(t, { client: mockClient })
+
+  const badEst = await client.callTool({ name: 'estimate_clip_credits', arguments: { start_ms: 5000, end_ms: 5000 } })
+  assert.equal(badEst.isError, true)
+
+  for (const mc of [0, -1, 501]) {
+    let rejected = false
+    try {
+      const r = await client.callTool({
+        name: 'create_clip',
+        arguments: { url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ', start_ms: 0, end_ms: 5000, max_credits: mc },
+      })
+      rejected = Boolean(r.isError)
+    } catch {
+      rejected = true
+    }
+    assert.equal(rejected, true, `create_clip must reject max_credits=${mc}`)
+  }
+
+  for (const cid of ['11111111-2222-3333-4444-555555555555', '22222222-2222-3333-4444-555555555555']) {
+    const r = await client.callTool({ name: 'download_clip', arguments: { clip_id: cid } })
+    assert.equal(r.isError, true)
+  }
+
+  const balErr = await client.callTool({ name: 'get_credit_balance', arguments: {} })
+  assert.equal(balErr.isError, true)
+  assert.equal(balErr.content[0].text.includes(secret), false, 'Tool error must redact API key')
+  assert.match(balErr.content[0].text, /vc_live_\*\*\*REDACTED\*\*\*/)
 })

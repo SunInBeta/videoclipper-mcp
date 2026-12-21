@@ -10,6 +10,7 @@ import { MAX_DOWNLOAD_BYTES } from './sandbox.js'
 const DEFAULT_API_BASE_URL = 'https://videoclipper.co'
 const DEFAULT_POLL_TIMEOUT_MS = 10 * 60 * 1000
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
+const UNSAFE_UNICODE_PATTERN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]|[\u{E0000}-\u{E007F}]/gu
 
 export function redactSecrets(text: string): string {
   return text.replace(/vc_live_[A-Za-z0-9_-]+/g, 'vc_live_***REDACTED***')
@@ -19,7 +20,7 @@ export function sanitizeUntrustedText(raw: unknown, maxLen = 200): string {
   if (typeof raw !== 'string') return ''
   return redactSecrets(
     raw
-      .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+      .replace(UNSAFE_UNICODE_PATTERN, ' ')
       .replace(/\s+/g, ' ')
       .trim(),
   ).slice(0, maxLen)
@@ -272,6 +273,9 @@ export class VideoClipperClient {
     maxDownloadBytes: number = MAX_DOWNLOAD_BYTES,
   ): Promise<{ readonly bytesWritten: number }> {
     const apiKey = this.requireApiKey()
+    if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 1) {
+      throw new Error('Invalid expected clip byte size.')
+    }
     if (expectedBytes > maxDownloadBytes) {
       throw new Error(`Clip size (${expectedBytes} bytes) exceeds maximum allowed download limit (${maxDownloadBytes} bytes).`)
     }
