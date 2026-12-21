@@ -1,0 +1,54 @@
+{
+  "name": "@suninbeta/videoclipper-mcp",
+  "version": "1.0.0",
+  "description": "Official MCP server and Agent Skill for VideoClipper — Creator Video Clipping & 9:16 Shorts Rendering API (AI Auto-Reframe, Podcast 50/50, Gaming 30/70, 8-language Auto Captions).",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "videoclipper-mcp": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SunInBeta/videoclipper-mcp.git"
+  },
+  "homepage": "https://videoclipper.co/developers",
+  "bugs": {
+    "url": "https://github.com/SunInBeta/videoclipper-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "videoclipper",
+    "video-clipping",
+    "youtube-shorts",
+    "ai-captions",
+    "agent-skill"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}
