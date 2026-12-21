@@ -196,9 +196,14 @@ export function registerVideoClipperTools(server: McpServer, options: RegisterTo
         const moments = rawMoments.slice(0, 5).map((item: unknown) => {
           if (!item || typeof item !== 'object') return item
           const rec = item as Record<string, unknown>
+          const hookAlternatives = Array.isArray(rec.hook_alternatives)
+            ? rec.hook_alternatives.slice(0, 5).map(alt => sanitizeUntrustedText(alt, 120)).filter(Boolean)
+            : []
           return {
             ...rec,
+            category_tag: sanitizeUntrustedText(rec.category_tag, 60),
             hook_headline: sanitizeUntrustedText(rec.hook_headline, 120),
+            hook_alternatives: hookAlternatives,
             quote_preview: sanitizeUntrustedText(rec.quote_preview, 200),
             why_it_hooks: sanitizeUntrustedText(rec.why_it_hooks, 200),
           }
