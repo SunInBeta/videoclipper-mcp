@@ -1,0 +1,42 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.SunInBeta/videoclipper-mcp",
+  "title": "VideoClipper",
+  "description": "Cut timestamp clips and render 9:16 AI Shorts with captions from YouTube, Twitch, and Kick links.",
+  "version": "1.0.0",
+  "websiteUrl": "https://videoclipper.co/developers",
+  "icons": [
+    {
+      "src": "https://videoclipper.co/apple-touch-icon.png",
+      "mimeType": "image/png"
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/SunInBeta/videoclipper-mcp",
+    "source": "github",
+    "id": "1505737653"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://videoclipper.co/api/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer API key (optional for keyless discovery tools; required for paid cloud rendering)",
+          "value": "Bearer {api_key}",
+          "isRequired": false,
+          "isSecret": true,
+          "variables": {
+            "api_key": {
+              "description": "VideoClipper API key (vc_live_...) from https://videoclipper.co/developers",
+              "isRequired": false,
+              "isSecret": true,
+              "placeholder": "vc_live_your_api_key_here"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
