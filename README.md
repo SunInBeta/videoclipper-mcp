@@ -8,6 +8,17 @@ Cut exact timestamp clips up to **4K 60fps**, render **9:16 vertical Shorts** (A
 
 ---
 
+## Glama MCP Server Listing
+
+[![SunInBeta/videoclipper-mcp MCP server](https://glama.ai/mcp/servers/SunInBeta/videoclipper-mcp/badges/score.svg)](https://glama.ai/mcp/servers/SunInBeta/videoclipper-mcp)
+
+You can visit the [Glama MCP server listing](https://glama.ai/mcp/servers/SunInBeta/videoclipper-mcp) to:
+
+- browse the server's tools and check its quality score
+- test the server online using [MCP Inspector](https://glama.ai/mcp/inspector)
+
+---
+
 ## Quick Start
 
 ### Option 1: Local Stdio MCP (recommended for saving files locally)
@@ -65,7 +76,8 @@ Add this to your **Claude Desktop**, **Cursor**, **Windsurf**, **Claude Code**, 
 | `estimate_clip_credits` | Exact local credit estimator matching VideoClipper production rates (0 credits) |
 | `open_in_videoclipper_web` | Generate a prefilled web editor URL (try 1 free 720p clip daily in browser) |
 
-### Paid Cloud Tools (requires `VIDEOCLIPPER_API_KEY`)
+### Paid Cloud Tools (requires `VIDEOCLIPPER_API_KEY` + active Creator Pass)
+Cloud rendering tools and Remote `/api/mcp` are **included with a paid Creator Pass** (`$5.99 / 30 days` or `$39.99 / 365 days`, one-time payment, no auto-renew; fair-use API/MCP cap: `30 clips / 30 days`, `5 clips / day`, up to `1080p`, `<= 3 min` per clip). This is not a free MCP service for cloud rendering.
 | Tool | Description |
 | --- | --- |
 | `get_credit_balance` | View available/held credits and local session spend guard status |
@@ -94,7 +106,7 @@ Add this to your **Claude Desktop**, **Cursor**, **Windsurf**, **Claude Code**, 
 - Developer docs: https://videoclipper.co/developers
 - Agent Skill manifest: https://videoclipper.co/skill.md
 - OpenAPI 3.1 schema: https://videoclipper.co/openapi.json
-- Pricing (one-time credit packs): https://videoclipper.co/pricing
+- Pricing (one-time Creator Pass, no auto-renew): https://videoclipper.co/pricing
 - Source code: https://github.com/SunInBeta/videoclipper-mcp
 
 ## License
